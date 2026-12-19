@@ -1,0 +1,44 @@
+{
+  "completed": {
+    "tp1": {
+      "losses": [
+        10.84905,
+        10.6564,
+        10.18964
+      ],
+      "final_scalars": {
+        "/sequential.2.mlp.activation_func.alpha_p": 0.22364188730716705,
+        "/sequential.2.mlp.activation_func.alpha_n": -1.052171230316162,
+        "/sequential.3.mlp.activation_func.alpha_p": 0.22107794880867004,
+        "/sequential.3.mlp.activation_func.alpha_n": -1.0297467708587646
+      },
+      "initial_scalars": {
+        "/sequential.2.mlp.activation_func.alpha_p": 0.20338228344917297,
+        "/sequential.2.mlp.activation_func.alpha_n": -1.0502253770828247,
+        "/sequential.3.mlp.activation_func.alpha_p": 0.20338228344917297,
+        "/sequential.3.mlp.activation_func.alpha_n": -1.0502253770828247
+      },
+      "scalars_by_step": [
+        {
+          "/sequential.2.mlp.activation_func.alpha_p": 0.21038216352462769,
+          "/sequential.2.mlp.activation_func.alpha_n": -1.057225227355957,
+          "/sequential.3.mlp.activation_func.alpha_p": 0.21038159728050232,
+          "/sequential.3.mlp.activation_func.alpha_n": -1.043225646018982
+        },
+        {
+          "/sequential.2.mlp.activation_func.alpha_p": 0.21700036525726318,
+          "/sequential.2.mlp.activation_func.alpha_n": -1.0566242933273315,
+          "/sequential.3.mlp.activation_func.alpha_p": 0.21595728397369385,
+          "/sequential.3.mlp.activation_func.alpha_n": -1.036501169204712
+        },
+        {
+          "/sequential.2.mlp.activation_func.alpha_p": 0.22364188730716705,
+          "/sequential.2.mlp.activation_func.alpha_n": -1.052171230316162,
+          "/sequential.3.mlp.activation_func.alpha_p": 0.22107794880867004,
+          "/sequential.3.mlp.activation_func.alpha_n": -1.0297467708587646
+        }
+      ]
+    }
+  },
+  "failed": {}
+}

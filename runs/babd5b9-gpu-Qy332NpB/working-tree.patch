@@ -1,0 +1,99 @@
+diff --git a/megatron/checkpointing.py b/megatron/checkpointing.py
+index 177627c..3ac0dfc 100644
+--- a/megatron/checkpointing.py
++++ b/megatron/checkpointing.py
+@@ -79,10 +79,11 @@ def check_checkpoint_args(neox_args, checkpoint_args):
+     assert isinstance(checkpoint_args, dict), "args stored in checkpoint is a dict"
+     for checkpoint_arg_name, checkpoint_arg_value in checkpoint_args.items():
+         args_value = getattr(neox_args, checkpoint_arg_name)
+-        error_message = "{} value from checkpoint ({}) is not equal to the currently set argument value ({}).".format(
+-            checkpoint_arg_name, checkpoint_arg_value, args_value
+-        )
+-        assert checkpoint_arg_value == args_value, error_message
++        if checkpoint_arg_value != args_value:
++            raise AssertionError(
++                f"{checkpoint_arg_name} value from checkpoint ({checkpoint_arg_value}) "
++                f"is not equal to the currently set argument value ({args_value})."
++            )
+ 
+ 
+ def do_forward_pass(neox_args, model, inference=False):
+@@ -218,6 +219,12 @@ def save_ds_checkpoint(iteration, model, neox_args):
+             "model_parallel_size": neox_args.model_parallel_size,
+         },
+     }
++    if neox_args.activation == "xielu":
++        sd["args"].update(
++            activation=neox_args.activation,
++            xielu_beta=neox_args.xielu_beta,
++            xielu_eps=neox_args.xielu_eps,
++        )
+     # optimizer and lr scheduler states.
+     if neox_args.no_save_optim:
+         if model.zero_optimization_partition_weights():
+@@ -482,6 +489,12 @@ def load_checkpoint(
+             )
+ 
+     # Check arguments.
++    if neox_args.activation == "xielu":
++        for name in ("xielu_beta", "xielu_eps"):
++            if name not in state_dict.get("args", {}):
++                raise ValueError(
++                    f"xIELU checkpoint is missing required argument {name}."
++                )
+     if "attention_norms" in state_dict:
+         requested = _attention_norm_settings(neox_args)
+         for name, saved in state_dict["attention_norms"].items():
+diff --git a/tests/unit/test_xielu.py b/tests/unit/test_xielu.py
+index e26dddf..59a8bed 100644
+--- a/tests/unit/test_xielu.py
++++ b/tests/unit/test_xielu.py
+@@ -20,6 +20,7 @@ import socket
+ import sys
+ from copy import deepcopy
+ from types import SimpleNamespace
++from unittest.mock import Mock
+ 
+ import pytest
+ import torch
+@@ -399,6 +400,40 @@ def test_model_parallel_2_matches_1_and_checkpoints_keep_the_scalars(tmp_path):
+     _spawn(_tp_worker, 2, reference, save)
+ 
+ 
++def test_checkpoint_checks_fixed_xielu_settings(monkeypatch):
++    from megatron.checkpointing import load_checkpoint, save_ds_checkpoint
++
++    model = Mock()
++    monkeypatch.setattr(torch.distributed, "get_rank", lambda: 0)
++    monkeypatch.setattr(torch.distributed, "barrier", lambda: None)
++    monkeypatch.setattr(mpu, "get_data_parallel_rank", lambda: 0)
++
++    def save(activation):
++        args = _neox_args(activation=activation, no_save_rng=True)
++        save_ds_checkpoint(1, model, args)
++        state = model.save_checkpoint.call_args.kwargs["client_state"]
++        model.load_checkpoint.return_value = ("global_step1", state)
++        return state["args"]
++
++    def resume(**overrides):
++        args = _neox_args(no_load_rng=True, **overrides)
++        return load_checkpoint(args, model, None, None)
++
++    saved = save("xielu")
++    assert resume(xielu_alpha_p_init=1.5, xielu_alpha_n_init=1.2) == 1
++    for name, changed in [("xielu_beta", 0.5), ("xielu_eps", -1e-6)]:
++        with pytest.raises(AssertionError, match=name):
++            resume(**{name: changed})
++
++        with monkeypatch.context() as patch:
++            patch.delitem(saved, name)
++            with pytest.raises(ValueError, match=f"missing required argument {name}"):
++                resume()
++
++    save("gelu")
++    assert resume(activation="gelu", xielu_beta=0.5, xielu_eps=-1e-6) == 1
++
++
+ def test_hugging_face_conversion_is_refused(tmp_path, monkeypatch):
+     from tools.ckpts import convert_hf_llama_to_neox, convert_neox_to_hf
+ 

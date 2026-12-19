@@ -1,0 +1,225 @@
+diff --git a/megatron/model/activations.py b/megatron/model/activations.py
+index 0ade73e..de4132f 100644
+--- a/megatron/model/activations.py
++++ b/megatron/model/activations.py
+@@ -15,10 +15,12 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ 
++from functools import lru_cache
+ from typing import Optional
+ 
+ import torch
+ import torch.nn.functional as F
++from packaging.version import Version
+ 
+ from megatron import mpu
+ from megatron.model.utils import mark_weight_decay_group
+@@ -45,6 +47,11 @@ def get_activation(neox_args):
+             eps=neox_args.xielu_eps,
+             dtype=neox_args.params_dtype,
+             all_reduce_grads=mpu.get_model_parallel_world_size() > 1,
++            device=(
++                "cpu"
++                if neox_args.use_cpu_initialization
++                else torch.cuda.current_device()
++            ),
+         )
+     elif neox_args.activation == "geglu":
+         is_gated = True
+@@ -188,37 +195,38 @@ def gegelu(x, gate, limit: Optional[float] = None):
+     return quick_gelu(gate) * (x + 1)
+ 
+ 
+-def _inverse_softplus(value):
+-    """Returns r with softplus(r) == value, computed stably in float64."""
+-    value = torch.tensor(value, dtype=torch.float64)
+-    return value + torch.log(-torch.expm1(-value))
++def _xielu_forward(x, alpha_p, alpha_n, beta: float, eps: torch.Tensor):
++    # Keep the product order from Apertus v1 pretraining; factoring out alpha_n
++    # changes the rounding of both the activation and its gradients.
++    return torch.where(
++        x > 0,
++        alpha_p * x * x + beta * x,
++        alpha_n * torch.expm1(torch.min(x, eps)) - alpha_n * x + beta * x,
++    )
+ 
+ 
+-def xielu(x, alpha_p, alpha_n, beta: float, eps: float):
+-    """xIELU (Huang & Schlag 2024, https://arxiv.org/abs/2411.13010).
++@lru_cache(maxsize=1)
++def _cuda_xielu_forward():
++    # Match swiss-ai/Megatron-LM's jit_fuser for the elementwise expression.
++    if Version(torch.__version__) >= Version("2.2.0a0"):
++        return torch.compile(_xielu_forward)
++    return torch.jit.script(_xielu_forward)
+ 
+-    `alpha_p` and `alpha_n` are the pre-softplus parameters. The operations are those
+-    of the Python path of Hugging Face's `XIELUActivation`, in the same order, so the
+-    outputs and gradients match it exactly in the same dtype.
+-    """
++
++def xielu(x, alpha_p, alpha_n, beta: float, eps):
++    """Apply Apertus xIELU to x using the stored (pre-softplus) parameters."""
+     alpha_p = F.softplus(alpha_p)
+     alpha_n = beta + F.softplus(alpha_n)
+-    # a tensor, not clamp(max=eps), so that at x == eps the gradient is split
+-    # between the two arguments of torch.min as in Hugging Face
+-    eps = x.new_full((), eps)
+-    return torch.where(
+-        x > 0,
+-        alpha_p * x * x + beta * x,
+-        (torch.expm1(torch.min(x, eps)) - x) * alpha_n + beta * x,
+-    )
++    eps = torch.as_tensor(eps, dtype=alpha_n.dtype, device=x.device)
++    forward = _cuda_xielu_forward() if x.is_cuda else _xielu_forward
++    return forward(x, alpha_p, alpha_n, beta, eps)
+ 
+ 
+ class XIELU(torch.nn.Module):
+     """xIELU activation with learnable `alpha_p` and `alpha_n` (one of each per module).
+ 
+-    Both are stored before the softplus, as one-element tensors, like Hugging Face's
+-    `XIELUActivation`, and initialized so that `softplus(alpha_p) == alpha_p_init` and
+-    `beta + softplus(alpha_n) == alpha_n_init`. `beta` and `eps` are fixed.
++    Apertus v1 initializes the two pre-softplus parameters in training precision
++    (BF16 in its recipe). Beta is a Python scalar and epsilon is a fixed tensor.
+ 
+     Under tensor parallelism every rank holds the same two scalars but applies them to
+     its own shard of the MLP width, so each rank's gradients are partial sums. With
+@@ -235,6 +243,7 @@ class XIELU(torch.nn.Module):
+         eps=-1e-6,
+         dtype=None,
+         all_reduce_grads=False,
++        device=None,
+     ):
+         super().__init__()
+         if alpha_p_init <= 0:
+@@ -245,14 +254,18 @@ class XIELU(torch.nn.Module):
+                 f"and beta={beta}."
+             )
+         self.beta = float(beta)
+-        self.eps = float(eps)
+-        self.all_reduce_grads = all_reduce_grads
+-        self.alpha_p = torch.nn.Parameter(
+-            _inverse_softplus(alpha_p_init).reshape(1).to(dtype or torch.float)
+-        )
+-        self.alpha_n = torch.nn.Parameter(
+-            _inverse_softplus(alpha_n_init - beta).reshape(1).to(dtype or torch.float)
++        dtype = dtype or torch.float
++        self.register_buffer(
++            "eps", torch.tensor(eps, device=device, dtype=dtype), persistent=False
+         )
++        self.all_reduce_grads = all_reduce_grads
++
++        def init_alpha(value):
++            value = torch.tensor(value, dtype=dtype, device=device)
++            return torch.nn.Parameter(torch.log(torch.exp(value) - 1.0).unsqueeze(0))
++
++        self.alpha_p = init_alpha(alpha_p_init)
++        self.alpha_n = init_alpha(alpha_n_init - beta)
+         mark_weight_decay_group([self.alpha_p, self.alpha_n], "activations")
+ 
+     def forward(self, x):
+diff --git a/tests/unit/test_xielu.py b/tests/unit/test_xielu.py
+index 59a8bed..a5a1e2c 100644
+--- a/tests/unit/test_xielu.py
++++ b/tests/unit/test_xielu.py
+@@ -34,24 +34,20 @@ from megatron.model.transformer import ParallelMLP
+ from megatron.model.utils import get_params_for_weight_decay_optimization
+ from megatron.neox_arguments import NeoXArgs
+ 
+-try:
+-    from transformers.activations import XIELUActivation
+-except ImportError:  # transformers before 4.56
+-    XIELUActivation = None
+-
+ pytestmark = pytest.mark.cpu
+ 
+ 
+-class ReferenceXIELU(torch.nn.Module):
+-    """The Python path of Hugging Face's XIELUActivation, whose beta and eps are
+-    buffers in the model's dtype."""
++class ApertusXIELU(torch.nn.Module):
++    """CPU reference for swiss-ai/Megatron-LM main-run-70b-v1, commit 0dfda57."""
+ 
+-    def __init__(self, alpha_p, alpha_n, beta=0.5, eps=-1e-6):
++    def __init__(self, alpha_p_init, alpha_n_init, beta, eps, dtype):
+         super().__init__()
+-        self.alpha_p = torch.nn.Parameter(alpha_p.detach().clone())
+-        self.alpha_n = torch.nn.Parameter(alpha_n.detach().clone())
+-        self.beta = torch.tensor(beta, dtype=alpha_p.dtype)
+-        self.eps = torch.tensor(eps, dtype=alpha_p.dtype)
++        p = torch.tensor(alpha_p_init, dtype=dtype)
++        n = torch.tensor(alpha_n_init - beta, dtype=dtype)
++        self.alpha_p = torch.nn.Parameter((p.exp() - 1).log().unsqueeze(0))
++        self.alpha_n = torch.nn.Parameter((n.exp() - 1).log().unsqueeze(0))
++        self.beta = beta
++        self.eps = torch.tensor(eps, dtype=dtype)
+ 
+     def forward(self, x):
+         alpha_p = F.softplus(self.alpha_p)
+@@ -59,7 +55,7 @@ class ReferenceXIELU(torch.nn.Module):
+         return torch.where(
+             x > 0,
+             alpha_p * x * x + self.beta * x,
+-            (torch.expm1(torch.min(x, self.eps)) - x) * alpha_n + self.beta * x,
++            alpha_n * torch.expm1(torch.min(x, self.eps)) - alpha_n * x + self.beta * x,
+         )
+ 
+ 
+@@ -87,36 +83,18 @@ def _forward_and_grads(module, dtype):
+ 
+ 
+ @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+-def test_xielu_matches_hugging_face(dtype):
+-    ours = XIELU(alpha_p_init=1.3, alpha_n_init=0.9, beta=0.5, eps=-1e-6, dtype=dtype)
+-    # one scalar each, stored before the softplus, initialized to the given values
+-    assert ours.alpha_p.shape == ours.alpha_n.shape == (1,)
+-    assert ours.alpha_p.dtype == ours.alpha_n.dtype == dtype
+-    tolerance = dict(rtol=torch.finfo(dtype).eps, atol=0)
+-    torch.testing.assert_close(
+-        F.softplus(ours.alpha_p.double()), torch.tensor([1.3]).double(), **tolerance
+-    )
++@pytest.mark.parametrize("beta", [0.5, 0.4])
++def test_xielu_matches_apertus_training(dtype, beta):
++    kwargs = dict(alpha_p_init=0.8, alpha_n_init=0.8, beta=beta, eps=-1e-6, dtype=dtype)
++    ours = XIELU(**kwargs)
++    reference = ApertusXIELU(**kwargs)
++    for name in ("alpha_p", "alpha_n", "eps"):
++        torch.testing.assert_close(getattr(ours, name), getattr(reference, name), rtol=0, atol=0)
++    assert set(ours.state_dict()) == {"alpha_p", "alpha_n"}
+     torch.testing.assert_close(
+-        0.5 + F.softplus(ours.alpha_n.double()),
+-        torch.tensor([0.9]).double(),
+-        **tolerance
++        _forward_and_grads(ours, dtype), _forward_and_grads(reference, dtype), rtol=0, atol=0
+     )
+ 
+-    references = [ReferenceXIELU(ours.alpha_p, ours.alpha_n)]
+-    if XIELUActivation is not None:
+-        hf = XIELUActivation(alpha_p_init=1.3, alpha_n_init=0.9, beta=0.5, dtype=dtype)
+-        with torch.no_grad():
+-            hf.alpha_p.copy_(ours.alpha_p)
+-            hf.alpha_n.copy_(ours.alpha_n)
+-        references.append(hf)
+-
+-    # the output and the gradients of x, alpha_p and alpha_n, bit for bit
+-    actual = _forward_and_grads(ours, dtype)
+-    for reference in references:
+-        for a, e in zip(actual, _forward_and_grads(reference, dtype)):
+-            assert a.dtype == e.dtype
+-            torch.testing.assert_close(a, e, rtol=0, atol=0)
+-
+ 
+ def _neox_args(**overrides):
+     args = dict(
+@@ -189,7 +167,7 @@ def test_each_mlp_owns_its_xielu_parameters(monkeypatch):
+     x = torch.randn(4, 2, 8)
+     output, _ = first(x)
+     up, up_bias = first.linear1(x)
+-    reference = ReferenceXIELU(xielu.alpha_p, xielu.alpha_n, beta=0.4, eps=-1e-5)
++    reference = ApertusXIELU(1.1, 0.7, beta=0.4, eps=-1e-5, dtype=x.dtype)
+     torch.testing.assert_close(output, first.linear2(reference(up + up_bias))[0])
+ 
+     # exempt from weight decay by default, through the `activations` group

@@ -1,0 +1,1 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="12.632" timestamp="2026-12-19T11:21:07.196538" hostname="4849c4d752bd"><testcase classname="unit.test_xielu" name="test_checkpoint_checks_fixed_xielu_settings" time="0.020" /></testsuite></testsuites>

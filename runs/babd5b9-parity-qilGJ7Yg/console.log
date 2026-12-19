@@ -1,0 +1,165 @@
+Python 3.10.12  torch 2.3.0a0+ebedce2  CUDA 12.3
+DeepSpeed 0.16.5+0c91f204  transformers 4.51.3  HF XIELUActivation False
+Devices ['NVIDIA H100 PCIe', 'NVIDIA H100 PCIe']
+Running 12 items in this shard
+........FFFF                                                             [100%]
+=================================== FAILURES ===================================
+__________________ test_outputs_and_gradients[0.4-dtype1-cpu] __________________
+
+device = 'cpu', dtype = torch.bfloat16, beta = 0.4
+
+    @pytest.mark.parametrize("device", ["cpu", "cuda"])
+    @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+    @pytest.mark.parametrize("beta", [0.5, 0.4])
+    def test_outputs_and_gradients(device, dtype, beta):
+        eps = -1e-6
+        native = XIELU(beta=beta, eps=eps, dtype=dtype).to(device)
+        hf = reference.XIELUActivation(beta=beta, eps=eps, dtype=dtype).to(device)
+        hf.load_state_dict({**hf.state_dict(), **native.state_dict()})
+        generator = torch.Generator().manual_seed(1234)
+        values = torch.randn(2048, generator=generator)
+        values[:7] = torch.tensor([-300.0, -2.0, 2 * eps, eps, eps / 2, 0, 1e-7])
+        values = values.to(device=device, dtype=dtype)
+        upstream = torch.randn(values.shape, generator=generator).to(values)
+    
+        def evaluate(module, forward):
+            x = values.detach().clone().requires_grad_()
+            y = forward(x)
+            grads = torch.autograd.grad(y, (x, module.alpha_p, module.alpha_n), upstream)
+            return y.detach(), *grads
+    
+        actual = evaluate(native, native)
+        expected = evaluate(hf, hf._xielu_python)
+        discrepancies = {}
+        for name, a, b in zip(("output", "input_grad", "alpha_p_grad", "alpha_n_grad"), actual, expected):
+            assert a.dtype == b.dtype == dtype
+            assert torch.isfinite(a).all() and torch.isfinite(b).all(), name
+            if not torch.equal(a, b):
+                discrepancies[name] = {"elements": (a != b).sum().item(),
+                                       "max_absolute_error": (a.float() - b.float()).abs().max().item()}
+>       assert not discrepancies, discrepancies
+E       AssertionError: {'input_grad': {'elements': 264, 'max_absolute_error': 0.03125}, 'output': {'elements': 316, 'max_absolute_error': 0.03125}}
+E       assert not {'input_grad': {'elements': 264, 'max_absolute_error': 0.03125}, 'output': {'elements': 316, 'max_absolute_error': 0.03125}}
+
+/checkout/logs/xielu_activation_testing/test_parity.py:44: AssertionError
+_________________ test_outputs_and_gradients[0.4-dtype1-cuda] __________________
+
+device = 'cuda', dtype = torch.bfloat16, beta = 0.4
+
+    @pytest.mark.parametrize("device", ["cpu", "cuda"])
+    @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+    @pytest.mark.parametrize("beta", [0.5, 0.4])
+    def test_outputs_and_gradients(device, dtype, beta):
+        eps = -1e-6
+        native = XIELU(beta=beta, eps=eps, dtype=dtype).to(device)
+        hf = reference.XIELUActivation(beta=beta, eps=eps, dtype=dtype).to(device)
+        hf.load_state_dict({**hf.state_dict(), **native.state_dict()})
+        generator = torch.Generator().manual_seed(1234)
+        values = torch.randn(2048, generator=generator)
+        values[:7] = torch.tensor([-300.0, -2.0, 2 * eps, eps, eps / 2, 0, 1e-7])
+        values = values.to(device=device, dtype=dtype)
+        upstream = torch.randn(values.shape, generator=generator).to(values)
+    
+        def evaluate(module, forward):
+            x = values.detach().clone().requires_grad_()
+            y = forward(x)
+            grads = torch.autograd.grad(y, (x, module.alpha_p, module.alpha_n), upstream)
+            return y.detach(), *grads
+    
+        actual = evaluate(native, native)
+        expected = evaluate(hf, hf._xielu_python)
+        discrepancies = {}
+        for name, a, b in zip(("output", "input_grad", "alpha_p_grad", "alpha_n_grad"), actual, expected):
+            assert a.dtype == b.dtype == dtype
+            assert torch.isfinite(a).all() and torch.isfinite(b).all(), name
+            if not torch.equal(a, b):
+                discrepancies[name] = {"elements": (a != b).sum().item(),
+                                       "max_absolute_error": (a.float() - b.float()).abs().max().item()}
+>       assert not discrepancies, discrepancies
+E       AssertionError: {'input_grad': {'elements': 264, 'max_absolute_error': 0.03125}, 'output': {'elements': 316, 'max_absolute_error': 0.03125}}
+E       assert not {'input_grad': {'elements': 264, 'max_absolute_error': 0.03125}, 'output': {'elements': 316, 'max_absolute_error': 0.03125}}
+
+/checkout/logs/xielu_activation_testing/test_parity.py:44: AssertionError
+__________________ test_outputs_and_gradients[0.4-dtype2-cpu] __________________
+
+device = 'cpu', dtype = torch.float16, beta = 0.4
+
+    @pytest.mark.parametrize("device", ["cpu", "cuda"])
+    @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+    @pytest.mark.parametrize("beta", [0.5, 0.4])
+    def test_outputs_and_gradients(device, dtype, beta):
+        eps = -1e-6
+        native = XIELU(beta=beta, eps=eps, dtype=dtype).to(device)
+        hf = reference.XIELUActivation(beta=beta, eps=eps, dtype=dtype).to(device)
+        hf.load_state_dict({**hf.state_dict(), **native.state_dict()})
+        generator = torch.Generator().manual_seed(1234)
+        values = torch.randn(2048, generator=generator)
+        values[:7] = torch.tensor([-300.0, -2.0, 2 * eps, eps, eps / 2, 0, 1e-7])
+        values = values.to(device=device, dtype=dtype)
+        upstream = torch.randn(values.shape, generator=generator).to(values)
+    
+        def evaluate(module, forward):
+            x = values.detach().clone().requires_grad_()
+            y = forward(x)
+            grads = torch.autograd.grad(y, (x, module.alpha_p, module.alpha_n), upstream)
+            return y.detach(), *grads
+    
+        actual = evaluate(native, native)
+        expected = evaluate(hf, hf._xielu_python)
+        discrepancies = {}
+        for name, a, b in zip(("output", "input_grad", "alpha_p_grad", "alpha_n_grad"), actual, expected):
+            assert a.dtype == b.dtype == dtype
+            assert torch.isfinite(a).all() and torch.isfinite(b).all(), name
+            if not torch.equal(a, b):
+                discrepancies[name] = {"elements": (a != b).sum().item(),
+                                       "max_absolute_error": (a.float() - b.float()).abs().max().item()}
+>       assert not discrepancies, discrepancies
+E       AssertionError: {'input_grad': {'elements': 480, 'max_absolute_error': 0.00390625}, 'output': {'elements': 509, 'max_absolute_error': 0.00390625}}
+E       assert not {'input_grad': {'elements': 480, 'max_absolute_error': 0.00390625}, 'output': {'elements': 509, 'max_absolute_error': 0.00390625}}
+
+/checkout/logs/xielu_activation_testing/test_parity.py:44: AssertionError
+_________________ test_outputs_and_gradients[0.4-dtype2-cuda] __________________
+
+device = 'cuda', dtype = torch.float16, beta = 0.4
+
+    @pytest.mark.parametrize("device", ["cpu", "cuda"])
+    @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
+    @pytest.mark.parametrize("beta", [0.5, 0.4])
+    def test_outputs_and_gradients(device, dtype, beta):
+        eps = -1e-6
+        native = XIELU(beta=beta, eps=eps, dtype=dtype).to(device)
+        hf = reference.XIELUActivation(beta=beta, eps=eps, dtype=dtype).to(device)
+        hf.load_state_dict({**hf.state_dict(), **native.state_dict()})
+        generator = torch.Generator().manual_seed(1234)
+        values = torch.randn(2048, generator=generator)
+        values[:7] = torch.tensor([-300.0, -2.0, 2 * eps, eps, eps / 2, 0, 1e-7])
+        values = values.to(device=device, dtype=dtype)
+        upstream = torch.randn(values.shape, generator=generator).to(values)
+    
+        def evaluate(module, forward):
+            x = values.detach().clone().requires_grad_()
+            y = forward(x)
+            grads = torch.autograd.grad(y, (x, module.alpha_p, module.alpha_n), upstream)
+            return y.detach(), *grads
+    
+        actual = evaluate(native, native)
+        expected = evaluate(hf, hf._xielu_python)
+        discrepancies = {}
+        for name, a, b in zip(("output", "input_grad", "alpha_p_grad", "alpha_n_grad"), actual, expected):
+            assert a.dtype == b.dtype == dtype
+            assert torch.isfinite(a).all() and torch.isfinite(b).all(), name
+            if not torch.equal(a, b):
+                discrepancies[name] = {"elements": (a != b).sum().item(),
+                                       "max_absolute_error": (a.float() - b.float()).abs().max().item()}
+>       assert not discrepancies, discrepancies
+E       AssertionError: {'input_grad': {'elements': 715, 'max_absolute_error': 0.00390625}, 'output': {'elements': 818, 'max_absolute_error': 0.125}}
+E       assert not {'input_grad': {'elements': 715, 'max_absolute_error': 0.00390625}, 'output': {'elements': 818, 'max_absolute_error': 0.125}}
+
+/checkout/logs/xielu_activation_testing/test_parity.py:44: AssertionError
+------------------- generated xml file: /results/parity.xml --------------------
+=========================== short test summary info ============================
+FAILED tests/::test_outputs_and_gradients[0.4-dtype1-cpu] - AssertionError: {...
+FAILED tests/::test_outputs_and_gradients[0.4-dtype1-cuda] - AssertionError: ...
+FAILED tests/::test_outputs_and_gradients[0.4-dtype2-cpu] - AssertionError: {...
+FAILED tests/::test_outputs_and_gradients[0.4-dtype2-cuda] - AssertionError: ...
+4 failed, 8 passed in 12.29s
